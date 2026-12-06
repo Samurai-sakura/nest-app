@@ -12,6 +12,7 @@ import {
   PROFILE_UPDATE_LIMIT,
   ProfileUpdateLimiter,
 } from "../src/users/services/profile-update-limiter.service";
+import { setUserStatus } from "./helpers/users";
 import { createTestApp } from "./helpers/create-test-app";
 import { resetRbac } from "./helpers/rbac";
 
@@ -95,8 +96,7 @@ describe("Profile photo (e2e)", () => {
   const jobs = () =>
     db.query(`SELECT object_key, reason, status, attempts FROM storage_cleanup_jobs ORDER BY created_at`);
   const stored = () => readdir(PHOTO_DIR);
-  const setStatus = (userId: string, status: string) =>
-    db.query(`UPDATE users SET status = $1 WHERE id = $2`, [status, userId]);
+  const setStatus = (userId: string, status: string) => setUserStatus(db, userId, status);
   const logs = () => logged.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));
   const worker = () => app.get(StorageCleanupWorker);
 

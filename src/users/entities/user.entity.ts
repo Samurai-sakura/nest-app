@@ -32,8 +32,9 @@ export class User {
   @Column({ type: "varchar", length: 20 })
   status: UserStatus;
 
-  @Column({ name: "password_hash", type: "varchar", length: 250 })
-  passwordHash: string;
+  // null только у анонимизированного пользователя в статусе deleted
+  @Column({ name: "password_hash", type: "varchar", length: 250, nullable: true })
+  passwordHash: string | null;
 
   @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt: Date;

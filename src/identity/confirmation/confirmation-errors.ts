@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   HttpStatus,
   ServiceUnavailableException,
@@ -10,6 +11,14 @@ export function invalidConfirmation() {
     statusCode: HttpStatus.BAD_REQUEST,
     code: "invalid_confirmation",
     message: "Invalid or expired confirmation code",
+  });
+}
+
+export function deletedUser() {
+  return new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    code: "user_deleted",
+    message: "Account is being deleted or has been deleted",
   });
 }
 

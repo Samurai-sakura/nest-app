@@ -103,6 +103,11 @@ describe("RegistrationService", () => {
       update: jest.fn(),
       findOneBy: jest.fn(),
       findOne: jest.fn(),
+      findOneOrFail: jest.fn(async () => ({
+        id: "user-1",
+        email: "abc@gmail.com",
+        status: "pending",
+      })),
       findOneByOrFail: jest.fn(async () => ({
         id: "user-1",
         email: "abc@gmail.com",
@@ -310,6 +315,27 @@ describe("RegistrationService", () => {
       expect(await statusOf(service.confirm(dto))).toBe(400);
       expect(manager.update).not.toHaveBeenCalled();
     });
+
+    it.each(["deleting", "deleted"])(
+      "throws 409 and does not activate a %s user",
+      async (status) => {
+        attempts.findOne.mockResolvedValue(makeAttempt());
+        manager.findOneOrFail.mockResolvedValue({
+          id: "user-1",
+          email: "abc@gmail.com",
+          status,
+        });
+
+        expect(await statusOf(service.confirm(dto))).toBe(409);
+        expect(manager.findOneOrFail).toHaveBeenCalledWith(User, {
+          where: { id: "user-1" },
+          lock: { mode: "pessimistic_write" },
+        });
+        expect(manager.update).not.toHaveBeenCalled();
+        expect(userRoles.assignDefaultRole).not.toHaveBeenCalled();
+        expect(attempts.update).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe("confirmLink", () => {

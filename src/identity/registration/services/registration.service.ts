@@ -26,6 +26,7 @@ import {
 } from "../../confirmation/confirmation-secret";
 import {
   attemptsExhausted,
+  deletedUser,
   emailDeliveryFailed,
   invalidConfirmation,
   resendTooEarly,
@@ -255,7 +256,6 @@ export class RegistrationService {
     ) => Promise<RegistrationConfirmation | null>,
     code?: string,
   ) {
-    // ошибки выбрасываем после транзакции, иначе откатится увеличение счётчика
     const result = await this.dataSource.transaction(async (manager) => {
       const attempts = manager.getRepository(RegistrationConfirmation);
       const attempt = await findAttempt(attempts);
@@ -283,10 +283,19 @@ export class RegistrationService {
         }
       }
 
+      let user = await manager.findOneOrFail(User, {
+        where: { id: attempt.userId },
+        lock: { mode: "pessimistic_write" },
+      });
+
+      if (user.status === "deleting" || user.status === "deleted") {
+        throw deletedUser();
+      }
+
       await manager.update(User, attempt.userId, { status: "active" });
       await this.userRoles.assignDefaultRole(manager, attempt.userId);
       await attempts.update(attempt.id, { consumedAt: new Date() });
-      const user = await manager.findOneByOrFail(User, { id: attempt.userId });
+      user = await manager.findOneByOrFail(User, { id: attempt.userId });
       return { status: "ok" as const, attemptId: attempt.id, user };
     });
 
@@ -297,7 +306,6 @@ export class RegistrationService {
       );
     }
 
-    // клиенту причины не различаем: всё, кроме исчерпанного лимита, — одинаковый 400
     if (result.status === "exhausted") {
       throw attemptsExhausted();
     }

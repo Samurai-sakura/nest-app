@@ -12,6 +12,7 @@ import * as jwt from "jsonwebtoken";
 import { AuthenticationModule } from "../src/identity/authentication/authentication.module";
 import { CurrentUserId } from "../src/access-control/authorization/decorators/current-user-id.decorator";
 import { RequirePermission } from "../src/access-control/authorization/decorators/require-permission.decorator";
+import { setUserStatus } from "./helpers/users";
 import { createTestApp } from "./helpers/create-test-app";
 import { grantPermission, resetRbac } from "./helpers/rbac";
 
@@ -174,7 +175,7 @@ describe("Access check (e2e)", () => {
       const { access } = await signIn();
       await withAccess(access).expect(200);
       handler.mockClear();
-      await db.query(`UPDATE users SET status = $1 WHERE id = $2`, [status, userId]);
+      await setUserStatus(db, userId, status);
 
       await rejected(await withAccess(access), "user_inactive");
     },

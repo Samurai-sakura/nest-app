@@ -7,6 +7,7 @@ import {
   PROFILE_UPDATE_LIMIT,
   ProfileUpdateLimiter,
 } from "../src/users/services/profile-update-limiter.service";
+import { setUserStatus } from "./helpers/users";
 import { createTestApp } from "./helpers/create-test-app";
 import { resetRbac } from "./helpers/rbac";
 
@@ -66,8 +67,7 @@ describe("User profile update (e2e)", () => {
       )
     )[0];
 
-  const setStatus = (userId: string, status: string) =>
-    db.query(`UPDATE users SET status = $1 WHERE id = $2`, [status, userId]);
+  const setStatus = (userId: string, status: string) => setUserStatus(db, userId, status);
 
   const logs = () => logged.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));
 

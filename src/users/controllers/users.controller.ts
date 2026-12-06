@@ -14,7 +14,9 @@ import {
   Res,
   StreamableFile,
   UploadedFile,
+  Headers,
   UseInterceptors,
+  UseGuards,
 } from "@nestjs/common";
 import {
   ApiAcceptedResponse,
@@ -23,6 +25,7 @@ import {
   ApiConsumes,
   ApiConflictResponse,
   ApiForbiddenResponse,
+  ApiHeader,
   ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -57,13 +60,36 @@ import { permissionDenied } from "../../access-control/authorization/helpers/aut
 import { EmailChangeResendDto } from "../dto/email-change-resend.dto";
 import { EmailChangeConfirmDto } from "../dto/email-change-confirm.dto";
 import { UpdatePhotoDto } from "../dto/update-photo.dto";
-import { photoRequired } from "../helpers/users-errors";
+import {
+  invalidDeletionReceipt,
+  photoRequired,
+  selfConfirmationRequired,
+} from "../helpers/users-errors";
+import { IdempotencyKey } from "../decorators/idempotency-key.decorator";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { PHOTO_MAX_UPLOAD_BYTES } from "../helpers/photo-normalizer";
 import { EMAIL_CHANGE_CONFIRM_PAGE_HTML } from "../helpers/email-change-confirm-page";
 import { Public } from "../../access-control/authorization/decorators/public.decorator";
+import {
+  IDEMPOTENCY_KEY_PATTERN as RECEIPT_PATTERN,
+  IdempotencyKeyPipe,
+} from "../pipes/idempotency.pipe";
+import { DeleteUserDTO } from "../dto/delete-user.dto";
+import { DeletionStatusDTO } from "../dto/deletion-status.dto";
+import { Receipt } from "../../access-control/authorization/decorators/receipt.decorator";
+import type { AuthenticatedRequest } from "../../access-control/authorization/guards/authorization.guard";
+import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { ConfigService } from "@nestjs/config";
+import { DeletionChallengeService } from "../services/deletion-challenge.service";
+import { DeletionChallengeResponse } from "../dto/deletion-challenge-responses.dto";
+import { DeletionChallengeResendDto } from "../dto/deletion-challenge-resend.dto";
+import { DeletionConfirmDto } from "../dto/deletion-confirm.dto";
+import { DELETION_CONFIRM_PAGE_HTML } from "../helpers/deletion-confirm-page";
+import {
+  clearAuthCookies,
+  cookieSameSite,
+} from "../../identity/authentication/helpers/auth-cookies";
 
-@ApiTags("Users")
 @UseInterceptors(UsersAuditInterceptor)
 @Controller("users")
 export class UsersController {
@@ -73,9 +99,12 @@ export class UsersController {
     private readonly readLimiter: ProfileReadLimiter,
     private readonly profileUpdateLimiter: ProfileUpdateLimiter,
     private readonly emailChangeService: EmailChangeService,
+    private readonly deletionChallengeService: DeletionChallengeService,
+    private readonly config: ConfigService,
   ) {}
 
   @Get(":userId")
+  @ApiTags("Users Profile")
   @ApiOperation({
     summary: "Профиль пользователя",
     description:
@@ -115,6 +144,7 @@ export class UsersController {
   }
 
   @Get(":userId/photo")
+  @ApiTags("Users Photo")
   @ApiOperation({
     summary: "Фотография профиля",
     description:
@@ -164,6 +194,7 @@ export class UsersController {
   }
 
   @Patch(":userId")
+  @ApiTags("Users Profile")
   @ApiOperation({
     summary: "Изменение профиля",
     description:
@@ -230,6 +261,7 @@ export class UsersController {
   }
 
   @Post(":userId/email-change")
+  @ApiTags("Users Email Change")
   @HttpCode(202)
   @ApiOperation({
     summary: "Запрос смены email",
@@ -279,6 +311,7 @@ export class UsersController {
   }
 
   @Post(":userId/email-change/resend")
+  @ApiTags("Users Email Change")
   @HttpCode(202)
   @ApiOperation({
     summary: "Повторная отправка письма смены email",
@@ -328,6 +361,7 @@ export class UsersController {
   }
 
   @Post(":userId/email-change/confirm")
+  @ApiTags("Users Email Change")
   @HttpCode(200)
   @ApiOperation({
     summary: "Подтверждение смены email",
@@ -383,6 +417,7 @@ export class UsersController {
   }
 
   @Put(":userId/photo")
+  @ApiTags("Users Photo")
   @UseInterceptors(
     FileInterceptor("file", {
       limits: {
@@ -471,6 +506,7 @@ export class UsersController {
   }
 
   @Delete(":userId/photo")
+  @ApiTags("Users Photo")
   @HttpCode(204)
   @ApiOperation({
     summary: "Удаление фотографии профиля",
@@ -529,6 +565,7 @@ export class UsersController {
 
   @Public()
   @Get(":userId/email-change/confirm")
+  @ApiTags("Users Email Change")
   @Header("Content-Type", "text/html; charset=utf-8")
   @Header("Cache-Control", "no-store")
   @Header("Referrer-Policy", "no-referrer")
@@ -559,5 +596,343 @@ export class UsersController {
         "read_any",
       );
     }
+  }
+
+  @Post(":userId/deletion-challenge")
+  @ApiTags("Users Deletion")
+  @HttpCode(202)
+  @ApiOperation({
+    summary: "Запрос подтверждения удаления собственной учётной записи",
+    description:
+      "Только Self с users@delete: чужой userId даёт 403 до поиска пользователя, администратор удаляет чужую цель через DELETE /users/{userId}. Тело отсутствует. Сервер выбирает OTP или magic link по DELETION_CONFIRMATION_METHOD и отправляет письмо на текущий email. Повторный запрос не раньше чем через 60 секунд заменяет прежний challenge. Не больше 5 писем в час. Если удаление уже принято, письмо не отправляется.",
+  })
+  @ApiParam({ name: "userId", format: "uuid" })
+  @ApiAcceptedResponse({
+    description: "Письмо отправлено; код или ссылка действуют 10 минут",
+    type: DeletionChallengeResponse,
+  })
+  @ApiBadRequestResponse({
+    description: "userId не является UUID",
+    type: ErrorResponse,
+  })
+  @ApiUnauthorizedResponse({
+    description:
+      "invalid_session: access отсутствует, невалиден или пользователь не active",
+    type: ErrorResponse,
+  })
+  @ApiForbiddenResponse({
+    description:
+      "permission_denied: нет users@delete или userId не совпадает с текущим пользователем; csrf_rejected: запрос из другого origin без CSRF-заголовка",
+    type: ErrorResponse,
+  })
+  @ApiConflictResponse({
+    description: "deletion_job_exists: удаление уже принято",
+    type: ErrorResponse,
+  })
+  @ApiTooManyRequestsResponse({
+    description:
+      "resend_too_early: прошло меньше 60 секунд с прошлого письма; rate_limited: больше 5 писем в час. Тело содержит retryAfterSeconds",
+    type: ErrorResponse,
+  })
+  @ApiServiceUnavailableResponse({
+    description:
+      "email_delivery_failed: challenge сохранён, но письмо не ушло, тело содержит confirmationRequired, method, challengeId и retryAfterSeconds, повтор через resend; users_unavailable: база недоступна, состояние не изменено, письмо не отправлено",
+    type: ErrorResponse,
+  })
+  @RequirePermission("users", "delete")
+  public async startDeletion(
+    @Param("userId", ParseUUIDPipe) userId: string,
+    @CurrentUserId() currentUserId: string,
+  ): Promise<DeletionChallengeResponse> {
+    if (userId !== currentUserId) {
+      throw permissionDenied();
+    }
+    return await this.deletionChallengeService.start(userId);
+  }
+
+  @Post(":userId/deletion-challenge/resend")
+  @ApiTags("Users Deletion")
+  @HttpCode(202)
+  @ApiOperation({
+    summary: "Повторная отправка письма подтверждения удаления",
+    description:
+      "Только Self с users@delete. Не раньше чем через 60 секунд после прошлого письма; способ не меняется, challengeId сохраняется, новый код или ссылка заменяет прежний, продлевает срок на 10 минут и обнуляет счётчик вводов. Не больше 5 писем в час вместе с запросом подтверждения.",
+  })
+  @ApiParam({ name: "userId", format: "uuid" })
+  @ApiAcceptedResponse({
+    description: "Письмо отправлено; код или ссылка действуют 10 минут",
+    type: DeletionChallengeResponse,
+  })
+  @ApiBadRequestResponse({
+    description:
+      "userId не является UUID; validation_failed: challengeId не UUID; invalid_challenge: challenge не найден, заменён, уже подтверждён или погашен из-за неактивного пользователя",
+    type: ErrorResponse,
+  })
+  @ApiUnauthorizedResponse({
+    description:
+      "invalid_session: access отсутствует, невалиден или пользователь не active",
+    type: ErrorResponse,
+  })
+  @ApiForbiddenResponse({
+    description:
+      "permission_denied: нет users@delete или userId не совпадает с текущим пользователем; csrf_rejected: запрос из другого origin без CSRF-заголовка",
+    type: ErrorResponse,
+  })
+  @ApiConflictResponse({
+    description: "deletion_job_exists: удаление уже принято, challenge погашен",
+    type: ErrorResponse,
+  })
+  @ApiTooManyRequestsResponse({
+    description:
+      "resend_too_early: прошло меньше 60 секунд с прошлого письма; rate_limited: больше 5 писем в час, тело содержит retryAfterSeconds; attempts_exhausted: код введён неверно 5 раз, нужен новый запрос подтверждения",
+    type: ErrorResponse,
+  })
+  @ApiServiceUnavailableResponse({
+    description:
+      "email_delivery_failed: новый секрет сохранён, но письмо не ушло, тело содержит confirmationRequired, method, challengeId и retryAfterSeconds; users_unavailable: база недоступна, состояние не изменено",
+    type: ErrorResponse,
+  })
+  @RequirePermission("users", "delete")
+  public async resendDeletion(
+    @Param("userId", ParseUUIDPipe) userId: string,
+    @CurrentUserId() currentUserId: string,
+    @Body() dto: DeletionChallengeResendDto,
+  ): Promise<DeletionChallengeResponse> {
+    if (userId !== currentUserId) {
+      throw permissionDenied();
+    }
+    return await this.deletionChallengeService.resend(userId, dto.challengeId);
+  }
+
+  @Post(":userId/deletion-confirm")
+  @ApiTags("Users Deletion")
+  @HttpCode(202)
+  @ApiOperation({
+    summary: "Подтверждение удаления собственной учётной записи",
+    description:
+      "Только Self с users@delete и той же активной сессией: подтверждение email не заменяет сессию. Idempotency-Key создаёт клиент до запроса, значение становится jobId и квитанцией для GET /users/{userId}/deletion-status. Тело содержит ровно один вариант: challengeId и code из 6 цифр для OTP либо token из фрагмента ссылки для magic link. Одна транзакция создаёт задание, переводит пользователя в deleting, снимает роли и гасит challenge; после этого access и refresh перестают работать, ответ очищает auth-cookies. Повтор с тем же ключом, пока сессия действительна, возвращает то же задание. После принятия сессия прекращена, поэтому повтор получает 401: результат проверяется через deletion-status по квитанции. 202 означает принятие, а не завершение очистки.",
+  })
+  @ApiParam({ name: "userId", format: "uuid" })
+  @ApiHeader({
+    name: "Idempotency-Key",
+    required: true,
+    description:
+      "32 lowercase hex из 16 случайных байт; значение становится jobId",
+  })
+  @ApiAcceptedResponse({
+    description:
+      "Удаление принято или возвращено существующее задание; auth-cookies очищены",
+    type: DeleteUserDTO,
+  })
+  @ApiBadRequestResponse({
+    description:
+      "userId не является UUID; invalid_idempotency_key: заголовок отсутствует или не 32 lowercase hex; validation_failed: тело не содержит ровно один вариант или поля неверного формата; invalid_challenge: challenge не найден, другого способа, заменён, уже подтверждён или погашен из-за неактивного пользователя; challenge_expired: прошло больше 10 минут; invalid_code: неверный код или ссылка; attempts_exhausted: пятый неверный код",
+    type: ErrorResponse,
+  })
+  @ApiUnauthorizedResponse({
+    description:
+      "invalid_session: access отсутствует или невалиден, пользователь перестал быть active до принятия либо удаление уже принято и сессия прекращена",
+    type: ErrorResponse,
+  })
+  @ApiForbiddenResponse({
+    description:
+      "permission_denied: нет users@delete или userId не совпадает с текущим пользователем; csrf_rejected: запрос из другого origin без CSRF-заголовка",
+    type: ErrorResponse,
+  })
+  @ApiConflictResponse({
+    description:
+      "idempotency_key_conflict: ключ уже относится к другому пользователю; last_rbac_manager: удаление оставило бы систему без активного пользователя с rbac@manage, challenge остаётся пригодным",
+    type: ErrorResponse,
+  })
+  @ApiTooManyRequestsResponse({
+    description:
+      "attempts_exhausted: код уже введён неверно 5 раз, нужен новый запрос подтверждения",
+    type: ErrorResponse,
+  })
+  @ApiServiceUnavailableResponse({
+    description:
+      "users_unavailable: база недоступна, транзакция откатана, пользователь остаётся active, challenge можно подтвердить снова с тем же ключом; authorization_unavailable: RBAC временно недоступен",
+    type: ErrorResponse,
+  })
+  @RequirePermission("users", "delete")
+  public async confirmDeletion(
+    @Param("userId", ParseUUIDPipe) userId: string,
+    @IdempotencyKey(IdempotencyKeyPipe) jobId: string,
+    @CurrentUserId() currentUserId: string,
+    @Body() dto: DeletionConfirmDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<DeleteUserDTO> {
+    if (userId !== currentUserId) {
+      throw permissionDenied();
+    }
+    const receipt = await this.deletionChallengeService.confirm(
+      userId,
+      jobId,
+      dto,
+    );
+    clearAuthCookies(res, cookieSameSite(this.config));
+    return receipt;
+  }
+
+  @Public()
+  @Get(":userId/deletion-confirm")
+  @ApiTags("Users Deletion")
+  @Header("Content-Type", "text/html; charset=utf-8")
+  @Header("Cache-Control", "no-store")
+  @Header("Referrer-Policy", "no-referrer")
+  @ApiOperation({
+    summary: "Страница подтверждения удаления по ссылке из письма",
+    description:
+      "Открывается по magic link при DELETION_CONFIRMATION_METHOD=magic_link. Токен передаётся во фрагменте URL и на сервер не уходит; GET состояние не меняет. По нажатию кнопки страница создаёт Idempotency-Key и отправляет POST /users/{userId}/deletion-confirm с токеном, cookie действующей сессии того же пользователя и заголовком X-CSRF-Protection.",
+  })
+  @ApiParam({ name: "userId", format: "uuid" })
+  @ApiProduces("text/html")
+  @ApiOkResponse({
+    description: "HTML-страница с кнопкой подтверждения",
+    schema: { type: "string" },
+  })
+  public async getDeletionConfirmPage() {
+    return DELETION_CONFIRM_PAGE_HTML;
+  }
+
+  @Delete(":userId")
+  @ApiTags("Users Deletion")
+  @HttpCode(202)
+  @ApiOperation({
+    summary: "Административное удаление пользователя",
+    description:
+      "Admin с users@delete и users@delete_any запускает асинхронное удаление чужого пользователя в статусе pending, active или blocked без email challenge. Оба права проверяются до поиска цели; собственный userId удаляется только через подтверждённый self-flow. Одна транзакция создаёт задание, переводит цель в deleting, снимает её роли и гасит её challenge. Повтор с тем же ключом или другой ключ для цели с уже созданным заданием возвращает существующий jobId; задание в failed снова ставится в очередь. 202 означает принятие, а не завершение очистки.",
+  })
+  @ApiParam({ name: "userId", format: "uuid" })
+  @ApiHeader({
+    name: "Idempotency-Key",
+    required: true,
+    description:
+      "32 lowercase hex из 16 случайных байт; значение становится jobId",
+  })
+  @ApiAcceptedResponse({
+    description: "Удаление принято или возвращено существующее задание",
+    type: DeleteUserDTO,
+  })
+  @ApiBadRequestResponse({
+    description:
+      "userId не является UUID; invalid_idempotency_key: заголовок отсутствует или не состоит из 32 lowercase hex",
+    type: ErrorResponse,
+  })
+  @ApiUnauthorizedResponse({
+    description:
+      "invalid_session: access отсутствует, невалиден или пользователь не active",
+    type: ErrorResponse,
+  })
+  @ApiForbiddenResponse({
+    description:
+      "permission_denied: нет users@delete или users@delete_any; self_confirmation_required: собственная учётная запись удаляется только через challenge; csrf_rejected: запрос из другого origin без CSRF-заголовка",
+    type: ErrorResponse,
+  })
+  @ApiNotFoundResponse({
+    description:
+      "user_not_found: цель не найдена; возможен только после обоих прав",
+    type: ErrorResponse,
+  })
+  @ApiConflictResponse({
+    description:
+      "idempotency_key_conflict: ключ уже относится к другому пользователю; last_rbac_manager: удаление оставило бы систему без активного пользователя с rbac@manage",
+    type: ErrorResponse,
+  })
+  @ApiServiceUnavailableResponse({
+    description:
+      "users_unavailable: база недоступна, удаление не принято; deletion_inconsistent: цель в deleting или deleted без задания; authorization_unavailable: RBAC временно недоступен",
+    type: ErrorResponse,
+  })
+  @RequirePermission("users", "delete")
+  public async deleteUser(
+    @Param("userId", ParseUUIDPipe) userId: string,
+    @IdempotencyKey(IdempotencyKeyPipe) jobId: string,
+    @CurrentUserId() currentUserId: string,
+  ): Promise<DeleteUserDTO> {
+    if (userId === currentUserId) {
+      throw selfConfirmationRequired();
+    }
+
+    await this.accessControl.requirePermission(
+      currentUserId,
+      "users",
+      "delete_any",
+    );
+
+    return await this.usersService.deleteUser(userId, jobId);
+  }
+
+  @Get(":userId/deletion-status")
+  @ApiTags("Users Deletion")
+  @ApiOperation({
+    summary: "Статус удаления пользователя",
+    description:
+      "Две ветки. Self передаёт квитанцию Deletion-Receipt (jobId из Idempotency-Key подтверждения): auth-cookie не читается, поскольку после принятия удаления сессия уже недействительна; квитанция должна принадлежать userId из пути. Без квитанции выполняется Admin-ветка: действующий access, users@delete и users@delete_any до поиска чужой цели; собственный userId получает 403. Ответ содержит только минимальный статус задания и не позволяет повторить удаление.",
+  })
+  @ApiParam({ name: "userId", format: "uuid" })
+  @ApiHeader({
+    name: "Deletion-Receipt",
+    required: false,
+    description:
+      "Self-ветка: jobId из 32 lowercase hex; без заголовка выполняется Admin-ветка",
+  })
+  @ApiOkResponse({
+    description: "Минимальный статус задания удаления",
+    type: DeletionStatusDTO,
+  })
+  @ApiBadRequestResponse({
+    description:
+      "userId не является UUID; invalid_deletion_receipt: квитанция не состоит из 32 lowercase hex",
+    type: ErrorResponse,
+  })
+  @ApiUnauthorizedResponse({
+    description:
+      "invalid_session: Admin-ветка без действующего access или пользователь не active",
+    type: ErrorResponse,
+  })
+  @ApiForbiddenResponse({
+    description:
+      "permission_denied: нет users@delete или users@delete_any; self_confirmation_required: свой статус читается только по квитанции",
+    type: ErrorResponse,
+  })
+  @ApiNotFoundResponse({
+    description:
+      "deletion_job_not_found: квитанция неизвестна или относится к другому пользователю либо у цели нет задания; в Admin-ветке возможен только после обоих прав",
+    type: ErrorResponse,
+  })
+  @ApiServiceUnavailableResponse({
+    description:
+      "users_unavailable: база недоступна; authorization_unavailable: RBAC временно недоступен",
+    type: ErrorResponse,
+  })
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @RequirePermission("users", "delete")
+  @Receipt("deletion-receipt")
+  public async userDeletionStatus(
+    @Param("userId", ParseUUIDPipe) userId: string,
+    @Headers("deletion-receipt") receipt: string | undefined,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<DeletionStatusDTO> {
+    if (receipt !== undefined) {
+      if (!RECEIPT_PATTERN.test(receipt)) {
+        throw invalidDeletionReceipt();
+      }
+      return await this.usersService.deletionStatusByReceipt(userId, receipt);
+    }
+
+    const currentUserId = request.userId!;
+    if (userId === currentUserId) {
+      throw selfConfirmationRequired();
+    }
+
+    await this.accessControl.requirePermission(
+      currentUserId,
+      "users",
+      "delete_any",
+    );
+
+    return await this.usersService.deletionStatusForUser(userId);
   }
 }

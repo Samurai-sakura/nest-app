@@ -2,6 +2,8 @@ import { existsSync } from "fs";
 import { DataSource } from "typeorm";
 import { User } from "../users/entities/user.entity";
 import { EmailChangeChallenge } from "../users/entities/email-change-challenge.entity";
+import { DeletionChallenge } from "../users/entities/deletion-challenge.entity";
+import { DeletionJob } from "../users/entities/deletion-job.entity";
 import { StorageCleanupJob } from "../storage/entities/storage-cleanup-job.entity";
 import { RegistrationConfirmation } from "../identity/registration/entities/registration-confirmation.entity";
 import { LoginChallenge } from "../identity/authentication/entities/login-challenge.entity";
@@ -13,6 +15,8 @@ import { CreateRbacTablesMigration } from "./migrations/create-rbac-tables.migra
 import { AddUserProfileColumnsMigration } from "./migrations/add-user-profile-columns.migration";
 import { CreateEmailChangeChallengesMigration } from "./migrations/create-email-change-challenges.migration";
 import { CreateStorageCleanupJobsMigration } from "./migrations/create-storage-cleanup-jobs.migration";
+import { CreateDeletionTablesMigration } from "./migrations/create-deletion-tables.migration";
+import { AddUserDeletionConstraintsMigration } from "./migrations/add-user-deletion-constraints.migration";
 import { Role } from "../access-control/rbac/entities/role.entity";
 import { Permission } from "../access-control/rbac/entities/permission.entity";
 import { PermissionAction } from "../access-control/rbac/entities/permission-action.entity";
@@ -45,6 +49,8 @@ export default new DataSource({
     RbacPolicyState,
     EmailChangeChallenge,
     StorageCleanupJob,
+    DeletionChallenge,
+    DeletionJob,
   ],
   migrations: [
     CreateAuthTablesMigration,
@@ -53,5 +59,7 @@ export default new DataSource({
     AddUserProfileColumnsMigration,
     CreateEmailChangeChallengesMigration,
     CreateStorageCleanupJobsMigration,
+    CreateDeletionTablesMigration,
+    AddUserDeletionConstraintsMigration,
   ],
 });
