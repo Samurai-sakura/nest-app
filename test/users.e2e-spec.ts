@@ -8,6 +8,7 @@ import { User } from "../src/users/entities/user.entity";
 import { RbacBootstrapService } from "../src/access-control/rbac/services/rbac-bootstrap.service";
 import { TokenService } from "../src/identity/authentication/services/token.service";
 import { PROFILE_READ_LIMITS } from "../src/users/services/profile-read-limiter.service";
+import { setUserStatus } from "./helpers/users";
 import { createTestApp } from "./helpers/create-test-app";
 import { resetRbac } from "./helpers/rbac";
 
@@ -74,8 +75,7 @@ describe("User profile and photo (e2e)", () => {
     await db.query(`UPDATE users SET photo_key = $1 WHERE id = $2`, [key, userId]);
   }
 
-  const setStatus = (userId: string, status: string) =>
-    db.query(`UPDATE users SET status = $1 WHERE id = $2`, [status, userId]);
+  const setStatus = (userId: string, status: string) => setUserStatus(db, userId, status);
 
   const logs = () =>
     logged.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));

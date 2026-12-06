@@ -20,12 +20,15 @@ function validEnv(): Record<string, string> {
     LOGIN_EMAIL_CONFIRMATION_ENABLED: "false",
     LOGIN_EMAIL_CONFIRMATION_METHOD: "magic_link",
     EMAIL_CHANGE_METHOD: "otp",
+    DELETION_CONFIRMATION_METHOD: "magic_link",
+    DELETION_WORKER_LEASE_SECONDS: "300",
     CONFIRMATION_HMAC_SECRET: secret("a"),
     JWT_ACCESS_SECRET: secret("b"),
     JWT_REFRESH_SECRET: secret("c"),
     LOGIN_CHALLENGE_HMAC_KEY: secret("d"),
     LOG_EMAIL_HMAC_KEY: secret("e"),
     EMAIL_CHANGE_HMAC_KEY: secret("f"),
+    DELETION_CHALLENGE_HMAC_KEY: secret("g"),
     JWT_ISSUER: "backend-app",
     JWT_AUDIENCE: "backend-app",
     SMTP_HOST: "localhost",
@@ -51,8 +54,8 @@ describe("validateEnv", () => {
     expect(validateEnv(env)).toBe(env);
   });
 
-  it("accepts a missing PORT", () => {
-    expect(errorFor({ PORT: undefined })).toBeNull();
+  it.each(["PORT", "DELETION_WORKER_LEASE_SECONDS"])("accepts a missing %s", (key) => {
+    expect(errorFor({ [key]: undefined })).toBeNull();
   });
 
   it.each([
@@ -62,6 +65,7 @@ describe("validateEnv", () => {
     "LOGIN_CHALLENGE_HMAC_KEY",
     "LOG_EMAIL_HMAC_KEY",
     "EMAIL_CHANGE_HMAC_KEY",
+    "DELETION_CHALLENGE_HMAC_KEY",
   ])("rejects %s that is missing or shorter than 32 bytes", (key) => {
     expect(errorFor({ [key]: undefined })).toContain(
       `${key} must be at least 32 bytes`,
@@ -76,10 +80,12 @@ describe("validateEnv", () => {
     );
   });
 
-  it("rejects a key shared between two purposes", () => {
-    expect(errorFor({ JWT_REFRESH_SECRET: secret("b") })).toContain(
-      "must all be different",
-    );
+  it.each([
+    ["JWT_REFRESH_SECRET", secret("b")],
+    ["DELETION_CHALLENGE_HMAC_KEY", secret("d")],
+    ["DELETION_CHALLENGE_HMAC_KEY", secret("f")],
+  ])("rejects %s shared with another purpose", (key, value) => {
+    expect(errorFor({ [key]: value })).toContain("must all be different");
   });
 
   it("does not put secret values into the message", () => {
@@ -115,6 +121,7 @@ describe("validateEnv", () => {
     "REGISTRATION_RATE_LIMIT",
     "REGISTRATION_RATE_TTL_SECONDS",
     "PORT",
+    "DELETION_WORKER_LEASE_SECONDS",
   ])("rejects %s that is not a positive integer", (key) => {
     for (const value of ["0", "-1", "1.5", "abc"]) {
       expect(errorFor({ [key]: value })).toContain(
@@ -135,6 +142,7 @@ describe("validateEnv", () => {
     "REGISTRATION_CONFIRM_METHOD",
     "LOGIN_EMAIL_CONFIRMATION_METHOD",
     "EMAIL_CHANGE_METHOD",
+    "DELETION_CONFIRMATION_METHOD",
   ])(
     "accepts only otp or magic_link for %s",
     (key) => {

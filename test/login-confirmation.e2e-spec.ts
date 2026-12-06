@@ -4,6 +4,7 @@ import { DataSource } from "typeorm";
 import * as argon2 from "argon2";
 import * as jwt from "jsonwebtoken";
 import type { UserStatus } from "../src/users/entities/user.entity";
+import { setUserStatus } from "./helpers/users";
 import { createTestApp } from "./helpers/create-test-app";
 
 const email = "abc@gmail.com";
@@ -334,7 +335,7 @@ describe("Login confirmation (e2e)", () => {
       "burns the attempt and returns 401 when the user became %s",
       async (status) => {
         const { body } = await login().expect(202);
-        await db.query(`UPDATE users SET status = $1 WHERE id = $2`, [status, userId]);
+        await setUserStatus(db, userId, status);
 
         const response = await confirm({
           attemptId: body.attemptId,

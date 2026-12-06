@@ -23,11 +23,16 @@ async function bootstrap() {
     .addTag("RBAC Permissions", "Разрешения и их действия. Требуется rbac@manage")
     .addTag("RBAC Grants", "Назначения разрешений ролям. Требуется rbac@manage")
     .addTag("RBAC User Roles", "Роли конкретного пользователя. Требуется rbac@manage")
-    .addTag("Users", "Пользователи")
+    .addTag("Users Profile", "Профиль пользователя: чтение и изменение")
+    .addTag("Users Photo", "Фотография профиля: получение, загрузка и удаление")
+    .addTag("Users Email Change", "Смена email с подтверждением нового адреса")
+    .addTag("Users Deletion", "Удаление пользователя: self-подтверждение, административное удаление и статус")
     .addCookieAuth("access_token")
     .build();
 
-  const document = SwaggerModule.createDocument(app, config);
+  const document = SwaggerModule.createDocument(app, config, {
+    autoTagControllers: false,
+  });
   SwaggerModule.setup('api/docs', app, document);
 
   setupApp(app);

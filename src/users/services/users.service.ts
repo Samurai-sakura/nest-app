@@ -24,6 +24,10 @@ import {
   userNotFound,
   usersUnavailable,
   userStateConflict,
+  idempotencyKeyConflict,
+  deletionInconsistent,
+  isJobKeyConflict,
+  deletionJobNotFound,
 } from "../helpers/users-errors";
 import { normalizePhoto } from "../helpers/photo-normalizer";
 import { randomBytes } from "crypto";
@@ -31,6 +35,10 @@ import {
   StorageCleanupJob,
   type StorageCleanupReason,
 } from "../../storage/entities/storage-cleanup-job.entity";
+import { DeletionJob } from "../entities/deletion-job.entity";
+import { DeleteUserDTO } from "../dto/delete-user.dto";
+import { acceptDeletion } from "../helpers/deletion-acceptance";
+import { DeletionStatusDTO } from "../dto/deletion-status.dto";
 
 @Injectable()
 export class UsersService {
@@ -257,30 +265,38 @@ export class UsersService {
     }
 
     try {
-      const { profile, jobId } = await this.dataSource.transaction(async (manager) => {
-        const user = await manager.findOne(User, {
-          where: { id: userId },
-          lock: { mode: "pessimistic_write" },
-        });
-        if (!user) {
-          throw userNotFound();
-        }
-        if (user.status !== "active" && user.status !== "blocked") {
-          throw userStateConflict();
-        }
+      const { profile, jobId } = await this.dataSource.transaction(
+        async (manager) => {
+          const user = await manager.findOne(User, {
+            where: { id: userId },
+            lock: { mode: "pessimistic_write" },
+          });
+          if (!user) {
+            throw userNotFound();
+          }
+          if (user.status !== "active" && user.status !== "blocked") {
+            throw userStateConflict();
+          }
 
-        const updatedAt = new Date();
-        await manager.update(User, { id: userId }, { photoKey: key, updatedAt });
-        const jobId = user.photoKey
-          ? await this.queueCleanup(manager, user.photoKey, "photo_replaced")
-          : null;
-        return {
-          profile: this.toProfile({ ...user, photoKey: key, updatedAt }),
-          jobId,
-        };
-      });
+          const updatedAt = new Date();
+          await manager.update(
+            User,
+            { id: userId },
+            { photoKey: key, updatedAt },
+          );
+          const jobId = user.photoKey
+            ? await this.queueCleanup(manager, user.photoKey, "photo_replaced")
+            : null;
+          return {
+            profile: this.toProfile({ ...user, photoKey: key, updatedAt }),
+            jobId,
+          };
+        },
+      );
 
-      this.logger.log(`User photo ${jobId ? "replaced" : "uploaded"} userId=${userId}`);
+      this.logger.log(
+        `User photo ${jobId ? "replaced" : "uploaded"} userId=${userId}`,
+      );
       this.logCleanupQueued(jobId, "photo_replaced");
       return profile;
     } catch (error) {
@@ -314,7 +330,11 @@ export class UsersService {
           return null;
         }
 
-        await manager.update(User, { id: userId }, { photoKey: null, updatedAt: new Date() });
+        await manager.update(
+          User,
+          { id: userId },
+          { photoKey: null, updatedAt: new Date() },
+        );
         return this.queueCleanup(manager, user.photoKey, "photo_cleared");
       });
 
@@ -338,7 +358,10 @@ export class UsersService {
     objectKey: string,
     reason: StorageCleanupReason,
   ): Promise<string> {
-    const { identifiers } = await manager.insert(StorageCleanupJob, { objectKey, reason });
+    const { identifiers } = await manager.insert(StorageCleanupJob, {
+      objectKey,
+      reason,
+    });
     return identifiers[0].id as string;
   }
 
@@ -346,5 +369,142 @@ export class UsersService {
     if (jobId) {
       this.logger.log(`Storage cleanup queued jobId=${jobId} reason=${reason}`);
     }
+  }
+
+  public async deleteUser(
+    userId: string,
+    jobId: string,
+  ): Promise<DeleteUserDTO> {
+    try {
+      const { job, outcome } = await this.dataSource.transaction(
+        async (manager) => {
+          const keyOwner = await manager.findOne(DeletionJob, {
+            where: { id: jobId },
+            select: { id: true, userId: true },
+          });
+          if (keyOwner && keyOwner.userId !== userId) {
+            this.logger.warn(
+              "User deletion rejected reason=idempotency_key_conflict scope=admin",
+            );
+            throw idempotencyKeyConflict();
+          }
+
+          await lockPolicy(manager);
+
+          const user = await manager.findOne(User, {
+            where: { id: userId },
+            select: { id: true, status: true },
+            lock: { mode: "pessimistic_write" },
+          });
+
+          if (!user) {
+            throw userNotFound();
+          }
+
+          const existing = await manager.findOne(DeletionJob, {
+            where: { userId },
+            lock: { mode: "pessimistic_write" },
+          });
+
+          if (existing) {
+            if (existing.status === "failed") {
+              await manager.update(DeletionJob, existing.id, {
+                status: "queued",
+                attempts: 0,
+                nextAttemptAt: new Date(),
+                leaseUntil: null,
+                lastErrorCode: null,
+              });
+              existing.status = "queued";
+              return { job: existing, outcome: "requeued" as const };
+            }
+            return { job: existing, outcome: "repeated" as const };
+          }
+
+          if (user.status === "deleting" || user.status === "deleted") {
+            this.logger.error(
+              `User deletion inconsistent reason=job_missing status=${user.status} scope=admin`,
+            );
+            throw deletionInconsistent();
+          }
+
+          await acceptDeletion(manager, userId, jobId);
+          return {
+            job: { id: jobId, status: "queued" as const },
+            outcome: "accepted" as const,
+          };
+        },
+      );
+
+      this.logger.log(`User deletion ${outcome} scope=admin`);
+      return {
+        jobId: job.id,
+        status: job.status,
+        statusUrl: `/users/${userId}/deletion-status`,
+      };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if (isJobKeyConflict(error)) return this.deleteUser(userId, jobId); // гонка на том же ключе
+      if (!isDatabaseUnavailable(error)) throw error;
+      this.logger.error(
+        "User deletion unavailable reason=database scope=admin",
+      );
+      throw usersUnavailable();
+    }
+  }
+
+  public async deletionStatusByReceipt(
+    userId: string,
+    jobId: string,
+  ): Promise<DeletionStatusDTO> {
+    try {
+      const job = await this.dataSource.manager.findOne(DeletionJob, {
+        where: { id: jobId },
+      });
+
+      if (!job || job.userId !== userId) {
+        throw deletionJobNotFound();
+      }
+      return this.toDeletionStatus(job);
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if (!isDatabaseUnavailable(error)) throw error;
+      this.logger.error(
+        "User deletion status unavailable reason=database scope=self",
+      );
+      throw usersUnavailable();
+    }
+  }
+
+  public async deletionStatusForUser(
+    userId: string,
+  ): Promise<DeletionStatusDTO> {
+    try {
+      const job = await this.dataSource.manager.findOne(DeletionJob, {
+        where: { userId },
+      });
+
+      if (!job) {
+        throw deletionJobNotFound();
+      }
+      return this.toDeletionStatus(job);
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if (!isDatabaseUnavailable(error)) throw error;
+      this.logger.error(
+        "User deletion status unavailable reason=database scope=admin",
+      );
+      throw usersUnavailable();
+    }
+  }
+
+  private toDeletionStatus(job: DeletionJob): DeletionStatusDTO {
+    return {
+      jobId: job.id,
+      status: job.status,
+      createdAt: job.createdAt,
+      updatedAt: job.updatedAt,
+      finishedAt: job.finishedAt,
+    };
   }
 }

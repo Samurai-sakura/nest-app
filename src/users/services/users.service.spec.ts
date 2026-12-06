@@ -11,6 +11,10 @@ import { UsersService } from "./users.service";
 import { User } from "../entities/user.entity";
 import { LoginChallenge } from "../../identity/authentication/entities/login-challenge.entity";
 import { EmailChangeChallenge } from "../entities/email-change-challenge.entity";
+import { DeletionChallenge } from "../entities/deletion-challenge.entity";
+import { DeletionJob } from "../entities/deletion-job.entity";
+import { UserRole } from "../../access-control/rbac/entities/user-role.entity";
+import { RegistrationConfirmation } from "../../identity/registration/entities/registration-confirmation.entity";
 
 async function errorOf(promise: Promise<unknown>) {
   try {
@@ -27,10 +31,11 @@ describe("UsersService", () => {
   let service: UsersService;
   let error: jest.SpyInstance;
   let log: jest.SpyInstance;
+  let warn: jest.SpyInstance;
 
   beforeAll(() => {
     error = jest.spyOn(Logger.prototype, "error").mockImplementation();
-    jest.spyOn(Logger.prototype, "warn").mockImplementation();
+    warn = jest.spyOn(Logger.prototype, "warn").mockImplementation();
     log = jest.spyOn(Logger.prototype, "log").mockImplementation();
   });
 
@@ -47,6 +52,7 @@ describe("UsersService", () => {
     );
     error.mockClear();
     log.mockClear();
+    warn.mockClear();
   });
 
   const connectionRefused = () =>
@@ -320,6 +326,408 @@ describe("UsersService", () => {
       expect(failure.getStatus()).toBe(503);
       expect(failure.getResponse()).toMatchObject({ code: "users_unavailable" });
       expect(error).toHaveBeenCalledWith("User data unavailable reason=database userId=user-1");
+    });
+  });
+
+  describe("deleteUser", () => {
+    const jobId = "0123456789abcdef0123456789abcdef";
+    const otherJobId = "fedcba9876543210fedcba9876543210";
+    const TOMBSTONE = /^deleted\.[0-9a-f]{32}@example\.invalid$/;
+    let manager: {
+      findOne: jest.Mock;
+      insert: jest.Mock;
+      update: jest.Mock;
+      delete: jest.Mock;
+      query: jest.Mock;
+    };
+    let target: Pick<User, "id" | "status"> | null;
+    let keyOwner: Pick<DeletionJob, "id" | "userId"> | null;
+    let existingJob: Partial<DeletionJob> | null;
+    let managerExists: boolean;
+
+    const updatesOf = (entity: unknown) =>
+      manager.update.mock.calls.filter(([entityTarget]) => entityTarget === entity);
+    const policyLocks = () =>
+      manager.query.mock.calls.filter(([sql]) => sql.includes("FOR UPDATE"));
+    const allLogs = () =>
+      [...log.mock.calls, ...warn.mock.calls, ...error.mock.calls].map(([message]) => message);
+
+    beforeEach(() => {
+      target = { id: "user-1", status: "active" };
+      keyOwner = null;
+      existingJob = null;
+      managerExists = true;
+      manager = {
+        findOne: jest.fn(async (entity, options) => {
+          if (entity === User) return target;
+          return "id" in options.where ? keyOwner : existingJob;
+        }),
+        insert: jest.fn().mockResolvedValue({ identifiers: [{ id: jobId }] }),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        delete: jest.fn().mockResolvedValue({ affected: 1 }),
+        query: jest.fn(async (sql: string) =>
+          sql.includes("EXISTS") ? [{ exists: managerExists }] : [],
+        ),
+      };
+      dataSource.transaction.mockImplementation((work) => work(manager));
+    });
+
+    it.each(["pending", "active", "blocked"] as const)(
+      "accepts a %s user: creates a job, sets deleting and returns 202 body",
+      async (status) => {
+        target = { id: "user-1", status };
+
+        const result = await service.deleteUser("user-1", jobId);
+
+        expect(result).toEqual({
+          jobId,
+          status: "queued",
+          statusUrl: "/users/user-1/deletion-status",
+        });
+        expect(manager.insert).toHaveBeenCalledWith(DeletionJob, {
+          id: jobId,
+          userId: "user-1",
+          tombstoneEmail: expect.stringMatching(TOMBSTONE),
+        });
+        expect(updatesOf(User)).toEqual([
+          [User, { id: "user-1" }, { status: "deleting", updatedAt: expect.any(Date) }],
+        ]);
+        expect(manager.delete).toHaveBeenCalledWith(UserRole, { userId: "user-1" });
+        expect(log).toHaveBeenCalledWith("User deletion accepted scope=admin");
+      },
+    );
+
+    it("consumes every challenge of the target in the same transaction", async () => {
+      await service.deleteUser("user-1", jobId);
+
+      for (const entity of [LoginChallenge, EmailChangeChallenge, DeletionChallenge]) {
+        expect(updatesOf(entity)).toEqual([
+          [
+            entity,
+            { userId: "user-1", consumedAt: IsNull() },
+            { consumedAt: expect.any(Date), consumedReason: "user_inactive" },
+          ],
+        ]);
+      }
+      expect(updatesOf(RegistrationConfirmation)).toEqual([
+        [
+          RegistrationConfirmation,
+          { userId: "user-1", consumedAt: IsNull() },
+          { consumedAt: expect.any(Date) },
+        ],
+      ]);
+    });
+
+    it("locks the policy before the user and the user row for update", async () => {
+      await service.deleteUser("user-1", jobId);
+
+      const userLookup = manager.findOne.mock.calls.findIndex(([entity]) => entity === User);
+      expect(policyLocks()).toHaveLength(1);
+      expect(manager.query.mock.invocationCallOrder[0]).toBeLessThan(
+        manager.findOne.mock.invocationCallOrder[userLookup],
+      );
+      expect(manager.findOne.mock.calls[userLookup][1]).toMatchObject({
+        where: { id: "user-1" },
+        lock: { mode: "pessimistic_write" },
+      });
+    });
+
+    it("checks the rbac manager invariant after removing the target roles", async () => {
+      await service.deleteUser("user-1", jobId);
+
+      const invariant = manager.query.mock.calls.findIndex(([sql]) => sql.includes("EXISTS"));
+      expect(manager.delete.mock.invocationCallOrder[0]).toBeLessThan(
+        manager.query.mock.invocationCallOrder[invariant],
+      );
+    });
+
+    it("generates a random tombstone for every new job", async () => {
+      await service.deleteUser("user-1", jobId);
+      await service.deleteUser("user-1", otherJobId);
+
+      const [first, second] = manager.insert.mock.calls.map(([, job]) => job.tombstoneEmail);
+      expect(first).toMatch(TOMBSTONE);
+      expect(second).toMatch(TOMBSTONE);
+      expect(first).not.toBe(second);
+    });
+
+    it("answers 409 when the key already belongs to another user", async () => {
+      keyOwner = { id: jobId, userId: "user-2" };
+
+      const failure = (await errorOf(service.deleteUser("user-1", jobId))) as HttpException;
+
+      expect(failure.getStatus()).toBe(409);
+      expect(failure.getResponse()).toMatchObject({ code: "idempotency_key_conflict" });
+      expect(policyLocks()).toEqual([]);
+      expect(manager.insert).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        "User deletion rejected reason=idempotency_key_conflict scope=admin",
+      );
+    });
+
+    it("returns the same job for a repeated key without a second process", async () => {
+      keyOwner = { id: jobId, userId: "user-1" };
+      target = { id: "user-1", status: "deleting" };
+      existingJob = { id: jobId, userId: "user-1", status: "running" };
+
+      const result = await service.deleteUser("user-1", jobId);
+
+      expect(result).toEqual({
+        jobId,
+        status: "running",
+        statusUrl: "/users/user-1/deletion-status",
+      });
+      expect(manager.insert).not.toHaveBeenCalled();
+      expect(manager.update).not.toHaveBeenCalled();
+      expect(manager.delete).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith("User deletion repeated scope=admin");
+    });
+
+    it("returns the existing job for another key of the same user", async () => {
+      target = { id: "user-1", status: "deleted" };
+      existingJob = { id: jobId, userId: "user-1", status: "succeeded" };
+
+      const result = await service.deleteUser("user-1", otherJobId);
+
+      expect(result).toMatchObject({ jobId, status: "succeeded" });
+      expect(manager.insert).not.toHaveBeenCalled();
+    });
+
+    it("requeues a failed job without a new job or tombstone", async () => {
+      target = { id: "user-1", status: "deleting" };
+      existingJob = { id: jobId, userId: "user-1", status: "failed", attempts: 5 };
+
+      const result = await service.deleteUser("user-1", otherJobId);
+
+      expect(result).toMatchObject({ jobId, status: "queued" });
+      expect(updatesOf(DeletionJob)).toEqual([
+        [
+          DeletionJob,
+          jobId,
+          {
+            status: "queued",
+            attempts: 0,
+            nextAttemptAt: expect.any(Date),
+            leaseUntil: null,
+            lastErrorCode: null,
+          },
+        ],
+      ]);
+      expect(manager.insert).not.toHaveBeenCalled();
+      expect(updatesOf(User)).toEqual([]);
+      expect(log).toHaveBeenCalledWith("User deletion requeued scope=admin");
+    });
+
+    it("answers 404 for a missing user without creating a job", async () => {
+      target = null;
+
+      const failure = (await errorOf(service.deleteUser("user-1", jobId))) as HttpException;
+
+      expect(failure.getStatus()).toBe(404);
+      expect(failure.getResponse()).toMatchObject({ code: "user_not_found" });
+      expect(manager.insert).not.toHaveBeenCalled();
+    });
+
+    it.each(["deleting", "deleted"] as const)(
+      "answers 503 and logs the inconsistency for %s without a job",
+      async (status) => {
+        target = { id: "user-1", status };
+
+        const failure = (await errorOf(service.deleteUser("user-1", jobId))) as HttpException;
+
+        expect(failure.getStatus()).toBe(503);
+        expect(failure.getResponse()).toMatchObject({ code: "deletion_inconsistent" });
+        expect(manager.insert).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledWith(
+          `User deletion inconsistent reason=job_missing status=${status} scope=admin`,
+        );
+      },
+    );
+
+    it("refuses to delete the last active rbac manager", async () => {
+      managerExists = false;
+
+      const failure = (await errorOf(service.deleteUser("user-1", jobId))) as HttpException;
+
+      expect(failure.getStatus()).toBe(409);
+      expect(failure.getResponse()).toMatchObject({ code: "last_rbac_manager" });
+      expect(updatesOf(LoginChallenge)).toEqual([]);
+      expect(log).not.toHaveBeenCalled();
+    });
+
+    it.each(["pk_deletion_jobs", "uq_deletion_jobs_user"])(
+      "retries a concurrent insert on %s and returns the winner job",
+      async (constraint) => {
+        manager.insert.mockImplementationOnce(async () => {
+          existingJob = { id: jobId, userId: "user-1", status: "queued" };
+          target = { id: "user-1", status: "deleting" };
+          throw new QueryFailedError(
+            "INSERT",
+            [],
+            Object.assign(new Error("duplicate key"), { code: "23505", constraint }),
+          );
+        });
+
+        const result = await service.deleteUser("user-1", otherJobId);
+
+        expect(result).toMatchObject({ jobId, status: "queued" });
+        expect(dataSource.transaction).toHaveBeenCalledTimes(2);
+        expect(log).toHaveBeenCalledWith("User deletion repeated scope=admin");
+      },
+    );
+
+    it("keeps other unique violations as they are", async () => {
+      const violation = new QueryFailedError(
+        "INSERT",
+        [],
+        Object.assign(new Error("duplicate key"), {
+          code: "23505",
+          constraint: "uq_deletion_jobs_tombstone",
+        }),
+      );
+      manager.insert.mockRejectedValueOnce(violation);
+
+      expect(await errorOf(service.deleteUser("user-1", jobId))).toBe(violation);
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers 503 when the database is unavailable", async () => {
+      dataSource.transaction.mockRejectedValue(connectionRefused());
+
+      const failure = (await errorOf(service.deleteUser("user-1", jobId))) as HttpException;
+
+      expect(failure.getStatus()).toBe(503);
+      expect(failure.getResponse()).toMatchObject({ code: "users_unavailable" });
+      expect(error).toHaveBeenCalledWith("User deletion unavailable reason=database scope=admin");
+    });
+
+    it("never logs the job id, user id or tombstone", async () => {
+      await service.deleteUser("user-1", jobId);
+      keyOwner = { id: jobId, userId: "user-2" };
+      await errorOf(service.deleteUser("user-1", jobId));
+
+      const tombstone = manager.insert.mock.calls[0][1].tombstoneEmail;
+      for (const message of allLogs()) {
+        expect(message).not.toContain(jobId);
+        expect(message).not.toContain("user-1");
+        expect(message).not.toContain("user-2");
+        expect(message).not.toContain(tombstone);
+      }
+    });
+  });
+
+  describe("deletion status", () => {
+    const jobId = "0123456789abcdef0123456789abcdef";
+    const createdAt = new Date("2026-01-01T00:00:00Z");
+    const updatedAt = new Date("2026-01-01T00:05:00Z");
+    let findOne: jest.Mock;
+
+    const storedJob = (overrides: Partial<DeletionJob> = {}) =>
+      ({
+        id: jobId,
+        userId: "user-1",
+        status: "running",
+        attempts: 2,
+        tombstoneEmail: "deleted.00112233445566778899aabbccddeeff@example.invalid",
+        lastErrorCode: "photo_storage_unavailable",
+        leaseUntil: new Date("2026-01-01T00:10:00Z"),
+        nextAttemptAt: null,
+        createdAt,
+        updatedAt,
+        finishedAt: null,
+        ...overrides,
+      }) as DeletionJob;
+
+    beforeEach(() => {
+      findOne = jest.fn().mockResolvedValue(storedJob());
+      (dataSource as unknown as { manager: object }).manager = { findOne };
+    });
+
+    describe("by receipt", () => {
+      it("returns only the minimal status of the job", async () => {
+        const status = await service.deletionStatusByReceipt("user-1", jobId);
+
+        expect(status).toEqual({
+          jobId,
+          status: "running",
+          createdAt,
+          updatedAt,
+          finishedAt: null,
+        });
+        expect(findOne).toHaveBeenCalledWith(DeletionJob, { where: { id: jobId } });
+      });
+
+      it("answers the same 404 for an unknown receipt and a receipt of another user", async () => {
+        findOne.mockResolvedValueOnce(null);
+        const unknown = (await errorOf(
+          service.deletionStatusByReceipt("user-1", jobId),
+        )) as HttpException;
+        findOne.mockResolvedValueOnce(storedJob({ userId: "user-2" }));
+        const foreign = (await errorOf(
+          service.deletionStatusByReceipt("user-1", jobId),
+        )) as HttpException;
+
+        expect(unknown.getStatus()).toBe(404);
+        expect(foreign.getResponse()).toEqual(unknown.getResponse());
+        expect(unknown.getResponse()).toMatchObject({ code: "deletion_job_not_found" });
+      });
+
+      it("answers 503 when the database is unavailable", async () => {
+        findOne.mockRejectedValue(connectionRefused());
+
+        const failure = (await errorOf(
+          service.deletionStatusByReceipt("user-1", jobId),
+        )) as HttpException;
+
+        expect(failure.getStatus()).toBe(503);
+        expect(error).toHaveBeenCalledWith(
+          "User deletion status unavailable reason=database scope=self",
+        );
+      });
+    });
+
+    describe("for admin", () => {
+      it("finds the job by user and returns the minimal status", async () => {
+        findOne.mockResolvedValue(storedJob({ status: "succeeded", finishedAt: updatedAt }));
+
+        const status = await service.deletionStatusForUser("user-1");
+
+        expect(status).toEqual({
+          jobId,
+          status: "succeeded",
+          createdAt,
+          updatedAt,
+          finishedAt: updatedAt,
+        });
+        expect(findOne).toHaveBeenCalledWith(DeletionJob, { where: { userId: "user-1" } });
+      });
+
+      it("answers 404 when the user has no job", async () => {
+        findOne.mockResolvedValue(null);
+
+        const failure = (await errorOf(service.deletionStatusForUser("user-1"))) as HttpException;
+
+        expect(failure.getStatus()).toBe(404);
+        expect(failure.getResponse()).toMatchObject({ code: "deletion_job_not_found" });
+      });
+
+      it("answers 503 when the database is unavailable", async () => {
+        findOne.mockRejectedValue(connectionRefused());
+
+        const failure = (await errorOf(service.deletionStatusForUser("user-1"))) as HttpException;
+
+        expect(failure.getStatus()).toBe(503);
+        expect(error).toHaveBeenCalledWith(
+          "User deletion status unavailable reason=database scope=admin",
+        );
+      });
+    });
+
+    it("keeps an unexpected error as it is", async () => {
+      const bug = new TypeError("unexpected");
+      findOne.mockRejectedValue(bug);
+
+      expect(await errorOf(service.deletionStatusForUser("user-1"))).toBe(bug);
     });
   });
 });

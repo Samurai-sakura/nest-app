@@ -7,6 +7,7 @@ const SECRET_KEYS = [
   "LOGIN_CHALLENGE_HMAC_KEY",
   "LOG_EMAIL_HMAC_KEY",
   "EMAIL_CHANGE_HMAC_KEY",
+  "DELETION_CHALLENGE_HMAC_KEY",
 ];
 
 const REQUIRED_KEYS = [
@@ -36,6 +37,7 @@ const METHOD_KEYS = [
   "REGISTRATION_CONFIRM_METHOD",
   "LOGIN_EMAIL_CONFIRMATION_METHOD",
   "EMAIL_CHANGE_METHOD",
+  "DELETION_CONFIRMATION_METHOD",
 ];
 
 const S3_REQUIRED_KEYS = [
@@ -80,8 +82,10 @@ export function validateEnv(config: Record<string, unknown>) {
       errors.push(`${key} must be a positive integer`);
     }
   }
-  if (read("PORT") && !isPositiveInt(read("PORT"))) {
-    errors.push("PORT must be a positive integer");
+  for (const key of ["PORT", "DELETION_WORKER_LEASE_SECONDS"]) {
+    if (read(key) && !isPositiveInt(read(key))) {
+      errors.push(`${key} must be a positive integer`);
+    }
   }
 
   for (const key of BOOLEAN_KEYS) {

@@ -3,6 +3,7 @@ import request from "supertest";
 import { DataSource } from "typeorm";
 import * as argon2 from "argon2";
 import * as jwt from "jsonwebtoken";
+import { setUserStatus } from "./helpers/users";
 import { createTestApp } from "./helpers/create-test-app";
 
 const email = "abc@gmail.com";
@@ -168,7 +169,7 @@ describe("Session refresh and logout (e2e)", () => {
       "rejects the refresh of a %s user",
       async (status) => {
         const { refresh } = await signIn();
-        await db.query(`UPDATE users SET status = $1 WHERE id = $2`, [status, userId]);
+        await setUserStatus(db, userId, status);
 
         await rejected(await refreshWith(refresh));
       },

@@ -34,7 +34,7 @@ describe("Login (e2e)", () => {
   async function createUser(status: UserStatus = "active", address = email) {
     const [{ id }] = await db.query(
       `INSERT INTO users (email, status, password_hash) VALUES ($1, $2, $3) RETURNING id`,
-      [address, status, passwordHash],
+      [address, status, status === "deleted" ? null : passwordHash],
     );
     return id as string;
   }
