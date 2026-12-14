@@ -17,6 +17,7 @@ import { CreateEmailChangeChallengesMigration } from "./migrations/create-email-
 import { CreateStorageCleanupJobsMigration } from "./migrations/create-storage-cleanup-jobs.migration";
 import { CreateDeletionTablesMigration } from "./migrations/create-deletion-tables.migration";
 import { AddUserDeletionConstraintsMigration } from "./migrations/add-user-deletion-constraints.migration";
+import { AddUserListIndexesMigration } from "./migrations/add-user-list-indexes.migration";
 import { Role } from "../access-control/rbac/entities/role.entity";
 import { Permission } from "../access-control/rbac/entities/permission.entity";
 import { PermissionAction } from "../access-control/rbac/entities/permission-action.entity";
@@ -61,5 +62,6 @@ export default new DataSource({
     CreateStorageCleanupJobsMigration,
     CreateDeletionTablesMigration,
     AddUserDeletionConstraintsMigration,
+    AddUserListIndexesMigration,
   ],
 });

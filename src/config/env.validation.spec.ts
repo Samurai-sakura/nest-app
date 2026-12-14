@@ -29,6 +29,8 @@ function validEnv(): Record<string, string> {
     LOG_EMAIL_HMAC_KEY: secret("e"),
     EMAIL_CHANGE_HMAC_KEY: secret("f"),
     DELETION_CHALLENGE_HMAC_KEY: secret("g"),
+    USER_LIST_CURSOR_HMAC_KEYS: `k1:${secret("h")},k0:${secret("i")}`,
+    USER_LIST_CURSOR_ACTIVE_KEY_ID: "k1",
     JWT_ISSUER: "backend-app",
     JWT_AUDIENCE: "backend-app",
     SMTP_HOST: "localhost",
@@ -86,6 +88,48 @@ describe("validateEnv", () => {
     ["DELETION_CHALLENGE_HMAC_KEY", secret("f")],
   ])("rejects %s shared with another purpose", (key, value) => {
     expect(errorFor({ [key]: value })).toContain("must all be different");
+  });
+
+  describe("user list cursor keys", () => {
+    it.each<[string, Record<string, string | undefined>, string]>([
+      ["missing keys", { USER_LIST_CURSOR_HMAC_KEYS: undefined }, "are required"],
+      ["a missing active kid", { USER_LIST_CURSOR_ACTIVE_KEY_ID: undefined }, "are required"],
+      ["an entry without kid:secret", { USER_LIST_CURSOR_HMAC_KEYS: secret("h") }, "kid:secret"],
+      [
+        "a repeated kid",
+        { USER_LIST_CURSOR_HMAC_KEYS: `k1:${secret("h")},k1:${secret("i")}` },
+        "must not repeat a kid",
+      ],
+      [
+        "a short secret",
+        { USER_LIST_CURSOR_HMAC_KEYS: `k1:${secret("h")},k0:${"i".repeat(31)}` },
+        "at least 32 bytes",
+      ],
+      ["an unknown active kid", { USER_LIST_CURSOR_ACTIVE_KEY_ID: "k9" }, "must name a kid"],
+    ])("rejects %s", (_case, overrides, message) => {
+      expect(errorFor(overrides)).toContain(message);
+    });
+
+    it.each([
+      ["another cursor key", `k1:${secret("h")},k0:${secret("h")}`],
+      ["the JWT access secret", `k1:${secret("b")}`],
+      ["the deletion challenge key", `k1:${secret("g")}`],
+    ])("rejects a cursor key equal to %s", (_case, keys) => {
+      expect(errorFor({ USER_LIST_CURSOR_HMAC_KEYS: keys })).toContain(
+        "USER_LIST_CURSOR_HMAC_KEYS must differ",
+      );
+    });
+
+    it("does not put cursor secrets into the message", () => {
+      const leaked = "cursor-secret-value-that-is-long-enough";
+
+      const message = errorFor({
+        USER_LIST_CURSOR_HMAC_KEYS: `k1:${leaked},k1:${leaked}`,
+      });
+
+      expect(message).toContain("must not repeat a kid");
+      expect(message).not.toContain(leaked);
+    });
   });
 
   it("does not put secret values into the message", () => {

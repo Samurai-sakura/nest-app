@@ -30,5 +30,7 @@ process.env.EMAIL_CHANGE_HMAC_KEY = "e2e-email-change-hmac-key-0123456789abc";
 process.env.DELETION_CONFIRMATION_METHOD = "otp";
 process.env.DELETION_CHALLENGE_HMAC_KEY = "e2e-deletion-challenge-hmac-key-0123456789";
 process.env.DELETION_WORKER_LEASE_SECONDS = "300";
+process.env.USER_LIST_CURSOR_HMAC_KEYS = "e2e1:e2e-user-list-cursor-key-one-0123456789,e2e0:e2e-user-list-cursor-key-old-0123456789";
+process.env.USER_LIST_CURSOR_ACTIVE_KEY_ID = "e2e1";
 process.env.REGISTRATION_RATE_LIMIT = "1000";
 process.env.REGISTRATION_RATE_TTL_SECONDS = "60";

@@ -1,3 +1,5 @@
+import { parseCursorKeyRing } from "../users/helpers/user-list-cursor";
+
 const MIN_SECRET_BYTES = 32;
 
 const SECRET_KEYS = [
@@ -47,6 +49,14 @@ const S3_REQUIRED_KEYS = [
   "S3_ACCESS_KEY_ID",
   "S3_SECRET_ACCESS_KEY",
 ];
+
+const CURSOR_RING_ERRORS = {
+  missing: "USER_LIST_CURSOR_HMAC_KEYS and USER_LIST_CURSOR_ACTIVE_KEY_ID are required",
+  malformed: "USER_LIST_CURSOR_HMAC_KEYS must be a comma-separated list of kid:secret",
+  duplicate_kid: "USER_LIST_CURSOR_HMAC_KEYS must not repeat a kid",
+  short_key: `USER_LIST_CURSOR_HMAC_KEYS secrets must be at least ${MIN_SECRET_BYTES} bytes`,
+  unknown_active_kid: "USER_LIST_CURSOR_ACTIVE_KEY_ID must name a kid from USER_LIST_CURSOR_HMAC_KEYS",
+} as const;
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -154,6 +164,24 @@ export function validateEnv(config: Record<string, unknown>) {
   const secrets = SECRET_KEYS.map(read).filter(Boolean);
   if (new Set(secrets).size !== secrets.length) {
     errors.push(`${SECRET_KEYS.join(", ")} must all be different`);
+  }
+
+  const cursorRing = parseCursorKeyRing(
+    read("USER_LIST_CURSOR_HMAC_KEYS"),
+    read("USER_LIST_CURSOR_ACTIVE_KEY_ID"),
+  );
+  if (!cursorRing.ok) {
+    errors.push(CURSOR_RING_ERRORS[cursorRing.reason]);
+  } else {
+    const cursorSecrets = [...cursorRing.ring.keys.values()];
+    if (
+      new Set(cursorSecrets).size !== cursorSecrets.length ||
+      cursorSecrets.some((value) => secrets.includes(value))
+    ) {
+      errors.push(
+        `USER_LIST_CURSOR_HMAC_KEYS must differ from each other and from ${SECRET_KEYS.join(", ")}`,
+      );
+    }
   }
 
   if (errors.length > 0) {

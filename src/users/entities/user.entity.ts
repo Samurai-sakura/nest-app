@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   PrimaryGeneratedColumn,
   Unique,
   UpdateDateColumn,
@@ -16,6 +17,11 @@ export type UserStatus =
 
 @Entity("users")
 @Unique("uq_users_photo_key", ["photoKey"])
+@Index("users_list_created_id_idx", ["createdAt", "id"])
+@Index("users_list_status_created_id_idx", ["status", "createdAt", "id"])
+@Index("users_list_status_id_created_idx", ["status", "id", "createdAt"])
+@Index("users_list_email_prefix_idx", { synchronize: false })
+@Index("users_list_name_prefix_idx", { synchronize: false })
 export class User {
   @PrimaryGeneratedColumn("uuid")
   id: string;
