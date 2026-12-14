@@ -5,6 +5,7 @@ import { EmailChangeChallenge } from "./entities/email-change-challenge.entity";
 import { DeletionChallenge } from "./entities/deletion-challenge.entity";
 import { DeletionJob } from "./entities/deletion-job.entity";
 import { UsersController } from "./controllers/users.controller";
+import { AdminUsersController } from "./controllers/admin-users.controller";
 import { UsersService } from "./services/users.service";
 import { ProfileReadLimiter } from "./services/profile-read-limiter.service";
 import { ProfileUpdateLimiter } from "./services/profile-update-limiter.service";
@@ -18,6 +19,8 @@ import { ProfilePhotoEraser } from "./services/profile-photo-eraser.service";
 import { DeletionWorker } from "./services/deletion.worker";
 import { DeletionSendLimiter } from "./services/deletion-send-limiter.service";
 import { DeletionChallengeService } from "./services/deletion-challenge.service";
+import { UserListService } from "./services/user-list.service";
+import { UserListLimiter } from "./services/user-list-limiter.service";
 
 @Module({
   imports: [
@@ -26,7 +29,7 @@ import { DeletionChallengeService } from "./services/deletion-challenge.service"
     StorageModule,
     MailModule,
   ],
-  controllers: [UsersController],
+  controllers: [UsersController, AdminUsersController],
   providers: [
     UsersService,
     ProfileReadLimiter,
@@ -38,6 +41,8 @@ import { DeletionChallengeService } from "./services/deletion-challenge.service"
     DeletionWorker,
     DeletionSendLimiter,
     DeletionChallengeService,
+    UserListService,
+    UserListLimiter,
   ],
   exports: [DeletionEraserRegistry],
 })

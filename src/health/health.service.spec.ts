@@ -36,6 +36,8 @@ describe("HealthService", () => {
       JWT_ACCESS_SECRET: "access",
       JWT_REFRESH_SECRET: "refresh",
       DELETION_CHALLENGE_HMAC_KEY: "k".repeat(32),
+      USER_LIST_CURSOR_HMAC_KEYS: `k1:${"c".repeat(32)},k0:${"o".repeat(32)}`,
+      USER_LIST_CURSOR_ACTIVE_KEY_ID: "k1",
     };
     erasers = new Set(["profile_photo"]);
     dataSource = { query: jest.fn().mockResolvedValue([{ "?column?": 1 }]) };
@@ -62,6 +64,7 @@ describe("HealthService", () => {
     routes.ready = false;
     env.JWT_REFRESH_SECRET = "";
     env.DELETION_CHALLENGE_HMAC_KEY = "";
+    env.USER_LIST_CURSOR_ACTIVE_KEY_ID = undefined;
 
     await expect(service.failedChecks()).resolves.toEqual([
       "database",
@@ -69,9 +72,10 @@ describe("HealthService", () => {
       "route_configuration",
       "jwt_keys",
       "user_deletion",
+      "user_list_cursor",
     ]);
     expect(warn).toHaveBeenCalledWith(
-      "Readiness failed checks=database,rbac_snapshot,route_configuration,jwt_keys,user_deletion",
+      "Readiness failed checks=database,rbac_snapshot,route_configuration,jwt_keys,user_deletion,user_list_cursor",
     );
   });
 
@@ -88,5 +92,27 @@ describe("HealthService", () => {
     erasers.clear();
 
     await expect(service.failedChecks()).resolves.toEqual(["user_deletion"]);
+  });
+
+  it.each<[string, Record<string, string | undefined>, string]>([
+    ["keys are missing", { USER_LIST_CURSOR_HMAC_KEYS: undefined }, "missing"],
+    ["the active kid is unknown", { USER_LIST_CURSOR_ACTIVE_KEY_ID: "k9" }, "unknown_active_kid"],
+    [
+      "a kid repeats",
+      { USER_LIST_CURSOR_HMAC_KEYS: `k1:${"c".repeat(32)},k1:${"o".repeat(32)}` },
+      "duplicate_kid",
+    ],
+    [
+      "a key is shorter than 32 bytes",
+      { USER_LIST_CURSOR_HMAC_KEYS: `k1:${"c".repeat(32)},k0:short` },
+      "short_key",
+    ],
+  ])("fails user_list_cursor when %s and logs only the reason", async (_case, change, reason) => {
+    Object.assign(env, change);
+
+    await expect(service.failedChecks()).resolves.toEqual(["user_list_cursor"]);
+    const messages = warn.mock.calls.map(([message]) => String(message));
+    expect(messages).toContain(`Readiness user_list_cursor failed reason=${reason}`);
+    expect(messages.join("\n")).not.toContain("c".repeat(32));
   });
 });

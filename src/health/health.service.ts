@@ -6,13 +6,20 @@ import { RbacPolicyService } from "../access-control/rbac/services/rbac-policy.s
 import { RouteConfigurationService } from "../access-control/authorization/services/route-configuration.service";
 import { DeletionEraserRegistry } from "../users/services/deletion-eraser-registry.service";
 import { PROFILE_PHOTO_ERASER } from "../users/services/profile-photo-eraser.service";
+import { parseCursorKeyRing } from "../users/helpers/user-list-cursor";
 
 const JWT_KEYS = ["JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET"];
 const MIN_DELETION_KEY_BYTES = 32;
 // модули, которые хранят пользовательские данные и обязаны зарегистрировать eraser
 const REQUIRED_ERASERS = [PROFILE_PHOTO_ERASER];
 
-export type ReadinessCheck = "database" | "rbac_snapshot" | "route_configuration" | "jwt_keys" | "user_deletion";
+export type ReadinessCheck =
+  | "database"
+  | "rbac_snapshot"
+  | "route_configuration"
+  | "jwt_keys"
+  | "user_deletion"
+  | "user_list_cursor";
 
 @Injectable()
 export class HealthService {
@@ -33,6 +40,7 @@ export class HealthService {
       route_configuration: this.routes.ready,
       jwt_keys: JWT_KEYS.every((key) => Boolean(this.config.get<string>(key))),
       user_deletion: this.userDeletionReady(),
+      user_list_cursor: this.userListCursorReady(),
     };
     const failed = (Object.keys(checks) as ReadinessCheck[]).filter((name) => !checks[name]);
     if (failed.length > 0) {
@@ -47,6 +55,17 @@ export class HealthService {
       Buffer.byteLength(key) >= MIN_DELETION_KEY_BYTES &&
       REQUIRED_ERASERS.every((name) => this.erasers.has(name))
     );
+  }
+
+  private userListCursorReady() {
+    const result = parseCursorKeyRing(
+      this.config.get<string>("USER_LIST_CURSOR_HMAC_KEYS"),
+      this.config.get<string>("USER_LIST_CURSOR_ACTIVE_KEY_ID"),
+    );
+    if (!result.ok) {
+      this.logger.warn(`Readiness user_list_cursor failed reason=${result.reason}`);
+    }
+    return result.ok;
   }
 
   private async databaseReachable() {

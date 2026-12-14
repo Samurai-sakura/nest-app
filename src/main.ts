@@ -27,6 +27,7 @@ async function bootstrap() {
     .addTag("Users Photo", "Фотография профиля: получение, загрузка и удаление")
     .addTag("Users Email Change", "Смена email с подтверждением нового адреса")
     .addTag("Users Deletion", "Удаление пользователя: self-подтверждение, административное удаление и статус")
+    .addTag("Admin Users", "Административный список пользователей. Требуется users@list")
     .addCookieAuth("access_token")
     .build();
 
