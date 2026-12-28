@@ -29,7 +29,7 @@ export class HealthController {
   @ApiOperation({
     summary: "Readiness",
     description:
-      "Приложение готово принимать запросы: база доступна, снимок RBAC загружен, у всех маршрутов есть декларация, JWT-ключи заданы.",
+      "Приложение готово принимать запросы: база доступна, снимок RBAC загружен, у всех маршрутов есть декларация, JWT-ключи заданы, у модуля трансформаций есть разрешение transformations, роль user и доступная временная область.",
   })
   @ApiOkResponse({ description: "Готово", schema: { example: { status: "ready" } } })
   @ApiServiceUnavailableResponse({

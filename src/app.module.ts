@@ -10,6 +10,7 @@ import { HealthModule } from "./health/health.module";
 import { APP_FILTER } from "@nestjs/core";
 import { HttpExceptionFilter } from "./common/filters/http-exception.filter";
 import { UsersModule } from "./users/users.module";
+import { TransformationsModule } from "./transformations/transformations.module";
 import { ScheduleModule } from "@nestjs/schedule";
 
 @Module({
@@ -17,6 +18,7 @@ import { ScheduleModule } from "@nestjs/schedule";
     RegistrationModule,
     AuthenticationModule,
     UsersModule,
+    TransformationsModule,
     RbacModule,
     AuthorizationModule,
     HealthModule,

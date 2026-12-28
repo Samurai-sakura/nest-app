@@ -18,6 +18,7 @@ import { CreateStorageCleanupJobsMigration } from "./migrations/create-storage-c
 import { CreateDeletionTablesMigration } from "./migrations/create-deletion-tables.migration";
 import { AddUserDeletionConstraintsMigration } from "./migrations/add-user-deletion-constraints.migration";
 import { AddUserListIndexesMigration } from "./migrations/add-user-list-indexes.migration";
+import { CreateTransformationsMigration } from "./migrations/create-transformations.migration";
 import { Role } from "../access-control/rbac/entities/role.entity";
 import { Permission } from "../access-control/rbac/entities/permission.entity";
 import { PermissionAction } from "../access-control/rbac/entities/permission-action.entity";
@@ -25,6 +26,7 @@ import { Grant } from "../access-control/rbac/entities/grant.entity";
 import { GrantAction } from "../access-control/rbac/entities/grant-action.entity";
 import { UserRole } from "../access-control/rbac/entities/user-role.entity";
 import { RbacPolicyState } from "../access-control/rbac/entities/rbac-policy-state.entity";
+import { Transformation } from "../transformations/entities/transformation.entity";
 
 if (existsSync(".env")) {
   process.loadEnvFile(".env");
@@ -52,6 +54,7 @@ export default new DataSource({
     StorageCleanupJob,
     DeletionChallenge,
     DeletionJob,
+    Transformation,
   ],
   migrations: [
     CreateAuthTablesMigration,
@@ -63,5 +66,6 @@ export default new DataSource({
     CreateDeletionTablesMigration,
     AddUserDeletionConstraintsMigration,
     AddUserListIndexesMigration,
+    CreateTransformationsMigration,
   ],
 });
