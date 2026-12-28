@@ -1,6 +1,8 @@
+import { isAbsolute, relative, resolve } from "path";
 import { parseCursorKeyRing } from "../users/helpers/user-list-cursor";
 
 const MIN_SECRET_BYTES = 32;
+const DEFAULT_PHOTO_DIR = "storage/photos";
 
 const SECRET_KEYS = [
   "CONFIRMATION_HMAC_SECRET",
@@ -62,6 +64,11 @@ const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function isWithin(path: string, parent: string) {
+  const rel = relative(parent, path);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
 function isPositiveInt(value: string) {
   return /^\d+$/.test(value) && Number(value) > 0;
 }
@@ -92,7 +99,7 @@ export function validateEnv(config: Record<string, unknown>) {
       errors.push(`${key} must be a positive integer`);
     }
   }
-  for (const key of ["PORT", "DELETION_WORKER_LEASE_SECONDS"]) {
+  for (const key of ["PORT", "DELETION_WORKER_LEASE_SECONDS", "TRANSFORM_TMP_MAX_AGE_MINUTES"]) {
     if (read(key) && !isPositiveInt(read(key))) {
       errors.push(`${key} must be a positive integer`);
     }
@@ -149,6 +156,14 @@ export function validateEnv(config: Record<string, unknown>) {
   }
   if (read("S3_CREATE_BUCKET") && !["true", "false"].includes(read("S3_CREATE_BUCKET"))) {
     errors.push("S3_CREATE_BUCKET must be true or false");
+  }
+
+  if (read("TRANSFORM_TMP_DIR")) {
+    const tempDir = resolve(read("TRANSFORM_TMP_DIR"));
+    const photoDir = resolve(read("PHOTO_STORAGE_DIR") || DEFAULT_PHOTO_DIR);
+    if (isWithin(tempDir, photoDir) || isWithin(photoDir, tempDir)) {
+      errors.push("TRANSFORM_TMP_DIR must not overlap PHOTO_STORAGE_DIR");
+    }
   }
 
   const adminUserId = read("RBAC_BOOTSTRAP_ADMIN_USER_ID");

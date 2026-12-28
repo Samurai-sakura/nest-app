@@ -264,6 +264,42 @@ describe("validateEnv", () => {
     );
   });
 
+  describe("transformation temp area", () => {
+    it("accepts defaults when nothing is set", () => {
+      expect(
+        errorFor({ TRANSFORM_TMP_DIR: undefined, TRANSFORM_TMP_MAX_AGE_MINUTES: undefined }),
+      ).toBeNull();
+    });
+
+    it("accepts a separate temp directory and max age", () => {
+      expect(
+        errorFor({ TRANSFORM_TMP_DIR: "/tmp/transform", TRANSFORM_TMP_MAX_AGE_MINUTES: "15" }),
+      ).toBeNull();
+    });
+
+    it("rejects a max age that is not a positive integer", () => {
+      expect(errorFor({ TRANSFORM_TMP_MAX_AGE_MINUTES: "0" })).toContain(
+        "TRANSFORM_TMP_MAX_AGE_MINUTES must be a positive integer",
+      );
+    });
+
+    it.each([
+      ["inside the default photo folder", "storage/photos/tmp", undefined],
+      ["equal to the photo folder", "/data/photos", "/data/photos"],
+      ["containing the photo folder", "/data", "/data/photos"],
+    ])("rejects a temp directory %s", (_, tempDir, photoDir) => {
+      expect(
+        errorFor({ TRANSFORM_TMP_DIR: tempDir, PHOTO_STORAGE_DIR: photoDir }),
+      ).toContain("TRANSFORM_TMP_DIR must not overlap PHOTO_STORAGE_DIR");
+    });
+
+    it("accepts a sibling of the photo folder with a similar name", () => {
+      expect(
+        errorFor({ TRANSFORM_TMP_DIR: "/data/photos-tmp", PHOTO_STORAGE_DIR: "/data/photos" }),
+      ).toBeNull();
+    });
+  });
+
   describe("photo storage", () => {
     const s3 = {
       PHOTO_STORAGE_DRIVER: "s3",

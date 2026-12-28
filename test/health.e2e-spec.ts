@@ -1,7 +1,9 @@
 import { INestApplication, Logger } from "@nestjs/common";
 import request from "supertest";
 import { DataSource } from "typeorm";
+import { RbacBootstrapService } from "../src/access-control/rbac/services/rbac-bootstrap.service";
 import { createTestApp } from "./helpers/create-test-app";
+import { resetRbac } from "./helpers/rbac";
 
 describe("Health (e2e)", () => {
   let app: INestApplication;
@@ -12,6 +14,8 @@ describe("Health (e2e)", () => {
       jest.spyOn(Logger.prototype, level).mockImplementation();
     }
     ({ app, db } = await createTestApp());
+    await resetRbac(db);
+    await app.get(RbacBootstrapService).bootstrap();
   });
 
   afterAll(async () => {
